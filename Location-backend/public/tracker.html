@@ -1,0 +1,226 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Tracker (Permission helper) — Desktop & Mobile</title>
+  <style>
+    body { font-family: sans-serif; padding: 12px; max-width:800px; }
+    .bad { color: #b00; }
+    .ok { color: #080; }
+    button { padding:8px 12px; margin-top:8px; cursor:pointer; }
+    #coords { margin-top:12px; font-family:monospace; }
+    #log { margin-top:8px; font-size:0.9em; color:#555; }
+    .hint { margin-top:10px; font-size:0.9em; background:#f6f6f6;padding:8px;border-radius:6px; }
+  </style>
+</head>
+<body>
+  <h2>Tracking Active 📍</h2>
+  <div id="status">Checking support...</div>
+
+  <div id="controls" style="margin-top:12px;">
+    <button id="startBtn">Allow location and start tracking</button>
+    <button id="stopBtn" style="display:none; margin-left:8px;">Stop tracking</button>
+  </div>
+
+  <div id="coords"></div>
+  <div id="log"></div>
+
+  <div id="help" class="hint"></div>
+
+  <script>
+    const status = document.getElementById('status');
+    const help = document.getElementById('help');
+    const log = document.getElementById('log');
+    const coords = document.getElementById('coords');
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+
+    let watchId = null;
+
+    // IMPORTANT:
+    // If you serve this file from the same Node server, this is fine:
+    const ENDPOINT = window.location.origin + '/update-location';
+    // If you serve this file via VSCode Live Server (port 5500), change the line above to:
+    // const ENDPOINT = 'http://localhost:5000/update-location';
+    // or use your laptop LAN IP if testing with a phone:
+    // const ENDPOINT = 'http://192.168.1.7:5000/update-location';
+
+    function setStatus(msg, cls='') {
+      status.textContent = msg;
+      status.className = cls;
+    }
+
+    function appendLog(msg) {
+      log.textContent = msg;
+      console.log(msg);
+    }
+
+    function showHelpHtml(html) { help.innerHTML = html; }
+
+    function supportsGeolocation() {
+      return 'geolocation' in navigator;
+    }
+
+    function isSecureContext() {
+      return window.isSecureContext || location.protocol === 'https:' || location.hostname === 'localhost';
+    }
+
+    function canUsePermissionsAPI() {
+      return navigator.permissions && typeof navigator.permissions.query === 'function';
+    }
+
+    async function init() {
+      if (!supportsGeolocation()) {
+        setStatus('Geolocation not supported by this browser.', 'bad');
+        showHelpHtml('');
+        return;
+      }
+
+      if (!isSecureContext()) {
+        setStatus('Geolocation requires HTTPS or localhost.', 'bad');
+        showHelpHtml(`
+          This page must be served over <b>HTTPS</b> or opened as <b>http://localhost</b>. 
+          For testing, run a local server or use HTTPS hosting.
+        `);
+        return;
+      }
+
+      setStatus('Ready — click the button to allow location (desktop & mobile).');
+
+      if (canUsePermissionsAPI()) {
+        try {
+          const p = await navigator.permissions.query({ name: 'geolocation' });
+          handlePermState(p.state);
+          p.onchange = () => handlePermState(p.state);
+        } catch (e) {
+          handlePermState('prompt');
+        }
+      } else {
+        handlePermState('prompt');
+      }
+    }
+
+    function handlePermState(state) {
+      if (state === 'granted') {
+        setStatus('Permission already granted — click Start to begin tracking.', 'ok');
+      } else if (state === 'prompt') {
+        setStatus('Permission required — click "Allow location and start tracking".');
+      } else if (state === 'denied') {
+        setStatus('Permission blocked. Please enable Location for this site.', 'bad');
+        showHelpHtml(`
+          <ol>
+            <li>Click the lock icon (🔒) in the address bar and set <b>Location → Allow</b>.</li>
+            <li>Or open browser Settings → Site Settings → Location → find this site and allow.</li>
+            <li>Some in-app browsers block it — open the page in Chrome/Firefox/Edge instead.</li>
+          </ol>
+        `);
+      }
+    }
+
+    function sendLocation(position) {
+      const { latitude, longitude, accuracy, speed } = position.coords;
+      coords.innerHTML = `
+        <div><strong>Lat:</strong> ${latitude.toFixed(6)}</div>
+        <div><strong>Lng:</strong> ${longitude.toFixed(6)}</div>
+        <div><strong>Accuracy (m):</strong> ${accuracy}</div>
+        <div><strong>Speed (m/s):</strong> ${speed ?? 'n/a'}</div>
+      `;
+      appendLog(`Last update: ${new Date().toLocaleString()}`);
+
+      const payload = { lat: latitude, lng: longitude, accuracy, speed: speed || 0, ts: Date.now() };
+
+      fetch(ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        keepalive: true
+      })
+      .then(async res => {
+        if (!res.ok) {
+          const text = await res.text().catch(()=>'');
+          console.warn('POST failed', res.status, text);
+          appendLog(`POST failed ${res.status}`);
+        } else {
+          appendLog('POST succeeded');
+        }
+      })
+      .catch(e => {
+        console.error('POST error', e);
+        appendLog('POST error: see console');
+      });
+    }
+
+    function startTracking() {
+      if (!supportsGeolocation() || !isSecureContext()) return;
+      stopTracking();
+
+      const options = { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 };
+      try {
+        watchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            setStatus('Permission granted — tracking started.', 'ok');
+            sendLocation(pos);
+            stopBtn.style.display = 'inline-block';
+            startBtn.style.display = 'none';
+          },
+          (err) => {
+            let msg = 'Geolocation error: ' + err.message;
+            if (err.code === 1) msg = 'Permission denied. Please allow location for this site.';
+            else if (err.code === 2) msg = 'Position unavailable. Try again or check device settings.';
+            else if (err.code === 3) msg = 'Request timed out. Increase timeout or try again.';
+            setStatus(msg, 'bad');
+            appendLog('Error code: ' + err.code);
+          },
+          options
+        );
+      } catch (e) {
+        setStatus('Geolocation.start failed: ' + e.message, 'bad');
+      }
+    }
+
+    function stopTracking() {
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+        appendLog('Tracking stopped.');
+      }
+      stopBtn.style.display = 'none';
+      startBtn.style.display = 'inline-block';
+    }
+
+    startBtn.addEventListener('click', () => {
+      appendLog('Requesting location permission...');
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          sendLocation(pos);
+          startTracking();
+        },
+        (err) => {
+          let msg = 'Geolocation error: ' + err.message;
+          if (err.code === 1) msg = 'Permission denied. Please choose Allow.';
+          setStatus(msg, 'bad');
+          appendLog('Error code: ' + err.code);
+        },
+        { enableHighAccuracy: true, timeout: 15000 }
+      );
+    });
+
+    stopBtn.addEventListener('click', () => {
+      stopTracking();
+      setStatus('Tracking stopped.');
+    });
+
+    init();
+
+    showHelpHtml(`
+      <b>Notes</b>:
+      <ul>
+        <li>Serve this file from the same Node server (recommended): <code>http://localhost:5000/tracker.html</code></li>
+        <li>If using Live Server on port 5500, set the ENDPOINT variable above to your backend URL (e.g. <code>http://localhost:5000/update-location</code>).</li>
+        <li>When testing with a phone, use your laptop's LAN IP (e.g. <code>http://192.168.1.7:5000/</code>).</li>
+      </ul>
+    `);
+  </script>
+</body>
+</html>

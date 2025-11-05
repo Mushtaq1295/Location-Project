@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Location view</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+    <style>
+      body, html { margin:0; padding:0; height:100%; }
+      #map { height: calc(100vh - 40px); }    
+      h3 { text-align:center; margin:8px 0; }
+      #status { text-align:center; font-size:0.9rem; padding:6px 0; color:#333; }
+    </style>
+  </head>
+  <body>
+    <!-- <h3>King's Live Location Tracker 🚗</h3> -->
+    <div id="status">Waiting for location updates…</div>
+    <div id="map"></div>
+
+    <script>
+      const statusEl = document.getElementById('status');
+
+      // Connect to socket at server root. Use window.location.origin when viewer is served
+      // from the same server. If viewer served elsewhere, change SOCKET_URL accordingly.
+      const SOCKET_URL = window.location.origin;
+      console.log('Connecting to socket at', SOCKET_URL);
+      const socket = io(SOCKET_URL);
+
+      socket.on("connect", () => {
+        console.log("Socket connected:", socket.id);
+        statusEl.textContent = "Socket connected — waiting for first location...";
+      });
+
+      socket.on("connect_error", (err) => {
+        console.error("Socket connect_error", err);
+        statusEl.textContent = "Socket connection error — see console";
+      });
+
+      socket.on("disconnect", (reason) => {
+        console.warn("Socket disconnected:", reason);
+        statusEl.textContent = "Socket disconnected: " + reason;
+      });
+
+      const map = L.map("map").setView([0, 0], 2);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "© OpenStreetMap contributors",
+      }).addTo(map);
+
+      let marker = null;
+      let polyline = L.polyline([], { weight: 4 }).addTo(map);
+
+      // Helper: validate numeric lat/lng
+      function isValidLatLng(v) {
+        return v !== null && v !== undefined && !Number.isNaN(Number(v));
+      }
+
+      socket.on("locationUpdate", (data) => {
+        console.log("locationUpdate", data);
+        // Accept numeric lat & lng even if 0
+        if (!data || !isValidLatLng(data.lat) || !isValidLatLng(data.lng)) {
+          console.warn('Invalid locationUpdate', data);
+          statusEl.textContent = "Received invalid location update (missing lat/lng)";
+          return;
+        }
+
+        const lat = Number(data.lat);
+        const lng = Number(data.lng);
+        const latlng = [lat, lng];
+
+        if (!marker) {
+          marker = L.marker(latlng).addTo(map);
+        } else {
+          marker.setLatLng(latlng);
+        }
+
+        polyline.addLatLng(latlng);
+        map.setView(latlng, 15);
+
+        const speed = typeof data.speed === "number" ? data.speed : Number(data.speed) || 0;
+        marker.bindPopup(`🚗 Speed: ${speed.toFixed(1)} m/s`).openPopup();
+
+        statusEl.textContent = `Last update: ${new Date(data.ts || Date.now()).toLocaleString()} — Lat ${lat.toFixed(6)} Lng ${lng.toFixed(6)}`;
+      });
+    </script>
+  </body>
+</html>
